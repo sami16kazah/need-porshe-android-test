@@ -37,11 +37,51 @@ index 38bb169..2bc61f1 100644
          let trilinear = fx_level.is_some_and(|l| l >= 3);
          let fakesort_mode = self.fakesort_mode(fx_level);
          if let Some(r) = self.renderer.as_mut() {
+diff --git a/crates/open-unleashed/src/app/profile.rs b/crates/open-unleashed/src/app/profile.rs
+index 81ccb2b..b87a852 100644
+--- a/crates/open-unleashed/src/app/profile.rs
++++ b/crates/open-unleashed/src/app/profile.rs
+@@ -436,9 +436,35 @@ impl App {
+                 self.input.bindings.by_id.insert(id, nfs_input::bindings::Binding::from_fields(fields));
+             }
+         }
++        #[cfg(target_os = "android")]
++        self.drop_missing_pad_rows();
+         self.pad_layout_if_untouched();
+     }
+ 
++    /// Android port: a profile saved while SDL listed the accelerometer as a joystick has its
++    /// steering and pedals on that device's axes. A row bound to an axis, button or hat of a device
++    /// that is not connected gets its keyboard row back, so the touch pad's keys drive it and a pad
++    /// connected later takes its own layout ([`pad_layout_if_untouched`](Self::pad_layout_if_untouched)).
++    #[cfg(target_os = "android")]
++    fn drop_missing_pad_rows(&mut self) {
++        use nfs_input::bindings::{BindingKind, CONTROLLER_ROWS, DeviceCaps, default_bindings};
++        let keys = default_bindings(0, DeviceCaps::default(), 0);
++        let pads = self.input.pads.len();
++        let mut dropped = 0;
++        for (row, name) in CONTROLLER_ROWS.iter().enumerate() {
++            let Some(id) = accessors::controller_action(name).and_then(nfs_input::binding_id) else { continue };
++            let Some(b) = self.input.bindings.by_id.get(&id) else { continue };
++            let pad_kind = matches!(b.kind_class(), BindingKind::Axis | BindingKind::Button | BindingKind::Hat);
++            if pad_kind && b.device as usize >= pads {
++                self.input.bindings.by_id.insert(id, keys[row]);
++                dropped += 1;
++            }
++        }
++        if dropped > 0 {
++            tracing::info!(dropped, "profile rows on a missing pad back on their keys");
++        }
++    }
++
+     /// **PORT-DEVIATION D44 item 9**: a standard pad's layout for rows the player never changed. The
+     /// start-up factory (0x51E89B) gives the pad's layout only to a pad present at start, and on
+     /// macOS a Bluetooth pad is reported a second or more later (GameController's discovery), so a
 diff --git a/crates/open-unleashed/src/main.rs b/crates/open-unleashed/src/main.rs
-index 61e47e8..8b92395 100644
+index 61e47e8..dd94de6 100644
 --- a/crates/open-unleashed/src/main.rs
 +++ b/crates/open-unleashed/src/main.rs
-@@ -780,3 +780,86 @@ fn run() -> Result<()> {
+@@ -780,3 +780,90 @@ fn run() -> Result<()> {
  }
  
  
@@ -122,6 +162,10 @@ index 61e47e8..8b92395 100644
 +            }
 +            // the activity turns Back into Escape / the pause menu itself
 +            SDL_SetHint(c"SDL_ANDROID_TRAP_BACK_BUTTON".as_ptr(), c"1".as_ptr());
++            // SDL lists the phone's accelerometer as a joystick by default; the engine binds a raw
++            // joystick's X / Y axes to steering and gas / brake, so the phone's tilt would steer
++            // and brake on its own
++            SDL_SetHint(c"SDL_ACCELEROMETER_AS_JOYSTICK".as_ptr(), c"0".as_ptr());
 +        }
 +        let _ = std::env::set_current_dir(&base);
 +        super::main();

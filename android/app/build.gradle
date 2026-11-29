@@ -1,0 +1,44 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'io.github.sami16kazah.openunleashed'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'io.github.sami16kazah.openunleashed'
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName '0.1'
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    sourceSets {
+        main {
+            // SDL2's Java glue (SDLActivity etc.) from the pinned SDL checkout
+            java.srcDirs += ['../../third_party/SDL2/android-project/app/src/main/java']
+            // libSDL2.so + libmain.so (the Open-Unleashed engine) built by tools/build_native.sh
+            jniLibs.srcDirs = ['src/main/jniLibs']
+        }
+    }
+
+    packagingOptions {
+        jniLibs { useLegacyPackaging true }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}

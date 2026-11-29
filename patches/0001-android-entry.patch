@@ -17,16 +17,23 @@ index fc55a83..f357c71 100644
  nfs-assets.workspace = true
  nfs-formats.workspace = true
 diff --git a/crates/open-unleashed/src/app/frame.rs b/crates/open-unleashed/src/app/frame.rs
-index 38bb169..df53867 100644
+index 38bb169..2bc61f1 100644
 --- a/crates/open-unleashed/src/app/frame.rs
 +++ b/crates/open-unleashed/src/app/frame.rs
-@@ -35,6 +35,9 @@ impl App {
+@@ -35,6 +35,16 @@ impl App {
          // the mip filter's promotion `[0x69DD1D]`: the race's 0x44ED10 sets it at `SPECIALFX` 3
          // only (0x44EDD1 clears, 0x44EF04 sets), the front end's 0x44F020 clears it (0x44F080)
          let fx_level = self.race.is_some().then(|| self.special_fx_level());
 +        // Android port: the touch driving pad is shown while a race runs
 +        #[cfg(target_os = "android")]
 +        crate::android_entry::RACING.store(self.race.is_some() && !self.paused, std::sync::atomic::Ordering::Relaxed);
++        // Android port: the on-screen keyboard while an input dialog's field or a focused input box
++        // takes typing (profile name, prices, decal number, network names)
++        #[cfg(target_os = "android")]
++        winit::sdl::text_input::set_wanted(
++            self.fe.dialog.as_ref().is_some_and(|(d, _)| d.up && d.field.is_some())
++                || self.fe.layout_preview.as_ref().and_then(|l| l.focused_input()).is_some(),
++        );
          let trilinear = fx_level.is_some_and(|l| l >= 3);
          let fakesort_mode = self.fakesort_mode(fx_level);
          if let Some(r) = self.renderer.as_mut() {
@@ -121,3 +128,93 @@ index 61e47e8..8b92395 100644
 +        0
 +    }
 +}
+diff --git a/crates/winit-sdl2/src/sdl.rs b/crates/winit-sdl2/src/sdl.rs
+index 9856d43..b085b71 100644
+--- a/crates/winit-sdl2/src/sdl.rs
++++ b/crates/winit-sdl2/src/sdl.rs
+@@ -477,6 +477,43 @@ impl Window {
+     }
+ }
+ 
++/// Android: the on-screen keyboard follows the game's text fields. The game says each frame
++/// whether a field wants typing ([`text_input::set_wanted`]); a tap reopens the keyboard after the
++/// player hid it with Back (SDL then stops text input itself).
++#[cfg(target_os = "android")]
++pub mod text_input {
++    use super::sys;
++    use std::sync::atomic::{AtomicBool, Ordering};
++
++    static WANTED: AtomicBool = AtomicBool::new(false);
++
++    fn active() -> bool {
++        // SAFETY: plain query
++        unsafe { sys::SDL_IsTextInputActive() == sys::SDL_bool::SDL_TRUE }
++    }
++
++    /// Open the keyboard when a field starts wanting text, close it when none does.
++    pub fn set_wanted(on: bool) {
++        let was = WANTED.swap(on, Ordering::Relaxed);
++        // SAFETY: SDL's text-input switches, on the thread that runs the event loop
++        unsafe {
++            if on && !was {
++                sys::SDL_StartTextInput();
++            } else if !on && was && active() {
++                sys::SDL_StopTextInput();
++            }
++        }
++    }
++
++    /// A press on the screen while a field wants text and the keyboard is hidden: show it again.
++    pub(crate) fn tapped() {
++        if WANTED.load(Ordering::Relaxed) && !active() {
++            // SAFETY: as above
++            unsafe { sys::SDL_StartTextInput() };
++        }
++    }
++}
++
+ /// The raw keyboard event (read through our own struct: SDL's scancode enum has gaps, and a
+ /// Rust enum must not hold a value it does not name).
+ #[repr(C)]
+@@ -598,6 +635,30 @@ pub(crate) fn run<A: ApplicationHandler>(el: &ActiveEventLoop, app: &mut A) {
+                     };
+                     emit(app, WindowEvent::KeyboardInput { device_id: dev, event, is_synthetic: false });
+                 }
++                // Android's on-screen keyboards deliver text, not key presses (Backspace and
++                // Enter still come as keys): each character becomes a press and a release of a key
++                // whose logical key is that character, which is what the game's fields read
++                #[cfg(target_os = "android")]
++                t if t == T::SDL_TEXTINPUT as u32 => {
++                    let te = unsafe { ev.text };
++                    let bytes: Vec<u8> = te.text.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
++                    for ch in String::from_utf8_lossy(&bytes).chars() {
++                        use crate::keyboard::{Key, KeyLocation, NamedKey, NativeKeyCode, PhysicalKey, SmolStr};
++                        let s = SmolStr::new(ch.encode_utf8(&mut [0; 4]));
++                        let logical_key = if ch == ' ' { Key::Named(NamedKey::Space) } else { Key::Character(s.clone()) };
++                        for pressed in [true, false] {
++                            let event = KeyEvent {
++                                physical_key: PhysicalKey::Unidentified(NativeKeyCode::Unidentified),
++                                logical_key: logical_key.clone(),
++                                text: if pressed { Some(s.clone()) } else { None },
++                                location: KeyLocation::Standard,
++                                state: if pressed { ElementState::Pressed } else { ElementState::Released },
++                                repeat: false,
++                            };
++                            emit(app, WindowEvent::KeyboardInput { device_id: dev, event, is_synthetic: false });
++                        }
++                    }
++                }
+                 t if t == T::SDL_MOUSEMOTION as u32 => {
+                     let m = unsafe { ev.motion };
+                     let p = main.as_ref().map_or(Pointer { scale_x: 1.0, scale_y: 1.0 }, pointer_scale);
+@@ -606,6 +667,10 @@ pub(crate) fn run<A: ApplicationHandler>(el: &ActiveEventLoop, app: &mut A) {
+                 }
+                 t if t == T::SDL_MOUSEBUTTONDOWN as u32 || t == T::SDL_MOUSEBUTTONUP as u32 => {
+                     let b = unsafe { ev.button };
++                    #[cfg(target_os = "android")]
++                    if t == T::SDL_MOUSEBUTTONDOWN as u32 {
++                        text_input::tapped();
++                    }
+                     let button = match b.button {
+                         1 => MouseButton::Left,
+                         2 => MouseButton::Middle,

@@ -1,3 +1,55 @@
+diff --git a/crates/nfs-game/src/layout/lists.rs b/crates/nfs-game/src/layout/lists.rs
+index 2d4915a..810f8f4 100644
+--- a/crates/nfs-game/src/layout/lists.rs
++++ b/crates/nfs-game/src/layout/lists.rs
+@@ -402,12 +402,18 @@ impl LayoutScreen {
+ 
+     /// The offscreen view already handed to this widget, so the caller can render into it again.
+     pub fn car_view(&self, index: usize) -> Option<TextureId> {
++        // a widget inside a panel: its group keeps the view (`set_car_view` routes there too, and
++        // a view not found here would be made anew every frame)
++        if let Some((k, j)) = self.route(index) {
++            return self.groups.get(&k).and_then(|g| g.car_view(j));
++        }
+         self.car_views.get(&index).copied()
+     }
+ 
+     /// The `NFS5.3DCAR` widgets on this screen.
+     pub fn car_3d(&self) -> Vec<Car3dWidget> {
+-        self.layout
++        let mut out: Vec<Car3dWidget> = self
++            .layout
+             .elements
+             .iter()
+             .enumerate()
+@@ -421,7 +427,26 @@ impl LayoutScreen {
+                 // `transition_of`'s alpha is `1 − k / 255` with 0x4C8840's integer `k`
+                 alpha: (self.transition_of(e).1 * 255.0).round() as i32,
+             })
+-            .collect()
++            .collect();
++        // Android port: …and the shown ones inside the open, shown panels of this screen, in the
++        // flattened index space as `list_boxes`. The one shipped case is the used-car lot's damage
++        // panel (`UsedCarDamage.lay`, `ID_Used3DCar`), which the original keeps hidden and the port
++        // shows (`bind_usedcars_panels`); a hidden panel widget stays out, so nothing else changes.
++        let mut keys: Vec<usize> = self.groups.keys().copied().collect();
++        keys.sort_unstable();
++        let mut base = self.layout.elements.len();
++        for k in keys {
++            let g = &self.groups[&k];
++            if !self.closed.contains(&k) && !self.is_hidden(k) {
++                for w in g.car_3d() {
++                    if !g.is_hidden(w.index) {
++                        out.push(Car3dWidget { index: base + w.index, ..w });
++                    }
++                }
++            }
++            base += g.span();
++        }
++        out
+     }
+ 
+     /// The `NFS5.CarLogo` widgets on this screen, with the car source each one names.
 diff --git a/crates/open-unleashed/Cargo.toml b/crates/open-unleashed/Cargo.toml
 index fc55a83..f357c71 100644
 --- a/crates/open-unleashed/Cargo.toml
@@ -34,6 +86,107 @@ index 6d9dfc9..2391244 100644
              }
              "Tournament.Tournament" => {
                  let c = self.career.as_ref()?;
+diff --git a/crates/open-unleashed/src/app/fe_room.rs b/crates/open-unleashed/src/app/fe_room.rs
+index 5344aa6..005f79a 100644
+--- a/crates/open-unleashed/src/app/fe_room.rs
++++ b/crates/open-unleashed/src/app/fe_room.rs
+@@ -717,8 +717,11 @@ impl App {
+         let blob = self.fe.blob_shadow;
+         for (slot, _, _, _, car) in &self.fe.cars {
+             let widget = widgets.iter().find(|w| w.index == *slot);
+-            match widget.and_then(|w| w.position().map(|p| (p, w.alpha))) {
+-                Some((p, alpha)) => {
++            // Android port: the used-car lot's car (type 3) gets its own place and a tilt toward the
++            // camera (`used_car_place`); every other type keeps the original's
++            let placed = widget.and_then(|w| w.position().map(|p| if w.position_type == 3 { (used_car_place(p), used_car_tilt(), w.alpha) } else { (p, 0.0, w.alpha) }));
++            match placed.map(|(p, tilt, alpha)| ((p, tilt), alpha)) {
++                Some(((p, tilt), alpha)) => {
+                     // the table at 0x4BFF1F…0x4BFF75 as the binary has it (`Car3dWidget::position`):
+                     // 0x4D1700's first argument, the last one pushed, is the x (`[car+0x330]`), +x
+                     // is to the screen's right as in the port's camera, and type 1 (`carcompare`'s
+@@ -730,7 +733,7 @@ impl App {
+                     let m = Mat4::from_rotation_translation(
+                         // the widget's own rotation (0x4C0806 / 0x4C0839) is not read; this stand-in keeps
+                         // the sense it had before PA-SRV2 turned the room's (`spin_turns`) round
+-                        Quat::from_rotation_y(-spin * std::f32::consts::TAU),
++                        Quat::from_rotation_x(tilt) * Quat::from_rotation_y(-spin * std::f32::consts::TAU),
+                         Vec3::new(p[0], p[1], p[2]),
+                     );
+                     // **The widget lights its own car**, not the room: `FECar3DControl` slot 25
+@@ -1343,3 +1346,18 @@ fn fe_blob_shadow(blob: (nfs_renderer::MeshId, nfs_renderer::MaterialId), place:
+         ..nfs_renderer::DrawItem::new(blob.0, blob.1, place * Mat4::from_scale(Vec3::new(half.x, 1.0, half.z)))
+     })
+ }
++
++/// Android port: where the used-car lot's car stands (`positiontype` 3, `ID_Used3DCar`). The
++/// original's table (0x4BFF1F…0x4BFF75, `Car3dWidget::position`) puts type 3 at (2.4, −1.2, 6.2),
++/// but the original never shows that widget, and there the car sits low and large in the screen's
++/// bottom right corner; this place stands it in the damage panel's box beside the bars (fitted on
++/// the desktop build's captures).
++fn used_car_place(_original: [f32; 3]) -> [f32; 3] {
++    [2.2, 2.0, 7.0]
++}
++
++/// The used car's tilt about x, toward the camera: it stands above the camera's eye line, and
++/// untilted the view would be of its underside.
++fn used_car_tilt() -> f32 {
++    -0.6
++}
+diff --git a/crates/open-unleashed/src/app/fe_rows.rs b/crates/open-unleashed/src/app/fe_rows.rs
+index 0d06e92..ae81503 100644
+--- a/crates/open-unleashed/src/app/fe_rows.rs
++++ b/crates/open-unleashed/src/app/fe_rows.rs
+@@ -653,13 +653,18 @@ impl App {
+         }
+         let n = self.used_cars().len();
+         let parts = self.fe.usedcars_showparts;
++        // Android port: the original keeps `ID_Used3DCar` hidden in every state, so the lot showed
++        // an empty box beside the damage bars; the port stands the car in it, with its damage
++        // lamps, while the damage panel is up. `NFS5_USEDCAR_3D=0` keeps the original's empty box
++        // (on by default on Android, off elsewhere).
++        let show_car = std::env::var("NFS5_USEDCAR_3D").map(|v| v.trim() != "0").unwrap_or(cfg!(target_os = "android"));
+         // (hidden, enabled) per name, in the order of `names`
+         let state: [(bool, Option<bool>); 9] = if n == 0 {
+             [(true, Some(false)), (true, None), (false, None), (true, None), (true, None), (true, None), (true, None), (false, Some(false)), (false, Some(false))]
+         } else if parts {
+             [(true, None), (false, Some(true)), (true, None), (false, None), (false, None), (true, None), (true, None), (false, Some(true)), (false, Some(true))]
+         } else {
+-            [(false, Some(true)), (true, None), (false, None), (true, None), (true, None), (true, None), (true, None), (false, Some(true)), (false, Some(true))]
++            [(false, Some(true)), (true, None), (false, None), (true, None), (true, None), (!show_car, None), (true, None), (false, Some(true)), (false, Some(true))]
+         };
+         if let Some(l) = self.fe.layout_preview.as_mut() {
+             for (index, which) in want {
+diff --git a/crates/open-unleashed/src/app/fe_seq.rs b/crates/open-unleashed/src/app/fe_seq.rs
+index 550e22c..e2b4e55 100644
+--- a/crates/open-unleashed/src/app/fe_seq.rs
++++ b/crates/open-unleashed/src/app/fe_seq.rs
+@@ -36,6 +36,26 @@ impl App {
+                 }
+             }
+             _ => {
++                // **TEST GLUE** (Android port): `testmarket:<year>` — the chronicle year set and the used-car
++                // market filled for it (fixed seed, as the layout sweep does), so the used-car lot can be
++                // captured without a played career
++                if let Some(y) = k.strip_prefix("testmarket:")
++                    && let Some(c) = self.career.as_mut()
++                {
++                    c.career.year = y.trim().parse().unwrap_or(1975);
++                    let mut seed = 0x1234_5678u32;
++                    let mut rand = move || {
++                        seed ^= seed << 13;
++                        seed ^= seed >> 17;
++                        seed ^= seed << 5;
++                        seed >> 8
++                    };
++                    let CareerUi { career, tables, .. } = c;
++                    career.refresh_market(tables, &mut rand, &mut || nfs_game::layout::glints::crt_rand() as u32);
++                    tracing::info!(cars = career.market.len(), "test market");
++                    self.bind_after_accessor();
++                    return;
++                }
+                 if let Some(n) = k.strip_prefix("goto:").and_then(|n| n.parse::<usize>().ok()) {
+                     self.fe.layout_sel = n;
+                     self.layout_key(MenuKey::Enter, event_loop);
 diff --git a/crates/open-unleashed/src/app/frame.rs b/crates/open-unleashed/src/app/frame.rs
 index 38bb169..de9a447 100644
 --- a/crates/open-unleashed/src/app/frame.rs

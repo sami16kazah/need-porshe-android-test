@@ -16,6 +16,24 @@ index fc55a83..f357c71 100644
  [dependencies]
  nfs-assets.workspace = true
  nfs-formats.workspace = true
+diff --git a/crates/open-unleashed/src/accessors.rs b/crates/open-unleashed/src/accessors.rs
+index 6d9dfc9..2391244 100644
+--- a/crates/open-unleashed/src/accessors.rs
++++ b/crates/open-unleashed/src/accessors.rs
+@@ -77,7 +77,12 @@ impl App {
+             "Tournament.RemainingTracks" if modifier.is_empty() => {
+                 let c = self.career.as_ref()?;
+                 let t = c.current()?;
+-                c.tables.track_name(t.events.get(c.career.next_event(t)?)?.track_id).to_string()
++                // Android port: `[this+0x18]` is the accessor's own row, 0 at first and then
++                // whatever its setter (the drop-down, `TOURNREMAININC` / `DEC`) stored — the
++                // port's `remaining_sel`, as `(LOCATION)` below reads it. The caption used to be
++                // the first undone event's track whatever row was picked, so it never changed.
++                let ev = c.career.remaining_event(t, self.fe.remaining_sel)?;
++                c.tables.track_name(t.events.get(ev)?.track_id).to_string()
+             }
+             "Tournament.Tournament" => {
+                 let c = self.career.as_ref()?;
 diff --git a/crates/open-unleashed/src/app/frame.rs b/crates/open-unleashed/src/app/frame.rs
 index 38bb169..de9a447 100644
 --- a/crates/open-unleashed/src/app/frame.rs

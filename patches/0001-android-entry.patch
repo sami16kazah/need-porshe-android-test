@@ -17,16 +17,30 @@ index fc55a83..f357c71 100644
  nfs-assets.workspace = true
  nfs-formats.workspace = true
 diff --git a/crates/open-unleashed/src/app/frame.rs b/crates/open-unleashed/src/app/frame.rs
-index 38bb169..2bc61f1 100644
+index 38bb169..de9a447 100644
 --- a/crates/open-unleashed/src/app/frame.rs
 +++ b/crates/open-unleashed/src/app/frame.rs
-@@ -35,6 +35,16 @@ impl App {
+@@ -35,6 +35,30 @@ impl App {
          // the mip filter's promotion `[0x69DD1D]`: the race's 0x44ED10 sets it at `SPECIALFX` 3
          // only (0x44EDD1 clears, 0x44EF04 sets), the front end's 0x44F020 clears it (0x44F080)
          let fx_level = self.race.is_some().then(|| self.special_fx_level());
-+        // Android port: the touch driving pad is shown while a race runs
++        // Android port: what the touch pad shows — the driving controls while a race runs, a
++        // CONTINUE button (Space) on the finished race's pages and its replay, nothing over the
++        // pause menu and the replay-save dialog (their buttons are tapped)
 +        #[cfg(target_os = "android")]
-+        crate::android_entry::RACING.store(self.race.is_some() && !self.paused, std::sync::atomic::Ordering::Relaxed);
++        {
++            use crate::android_entry::phase;
++            let p = if self.race.is_none() {
++                phase::NONE
++            } else if self.paused || self.replay_save.up {
++                phase::TAPS
++            } else if self.results.is_some() || self.playback_running() || self.hud_dialog_up() {
++                phase::CONTINUE
++            } else {
++                phase::DRIVING
++            };
++            crate::android_entry::PHASE.store(p, std::sync::atomic::Ordering::Relaxed);
++        }
 +        // Android port: the on-screen keyboard while an input dialog's field or a focused input box
 +        // takes typing (profile name, prices, decal number, network names)
 +        #[cfg(target_os = "android")]
@@ -78,10 +92,10 @@ index 81ccb2b..b87a852 100644
      /// start-up factory (0x51E89B) gives the pad's layout only to a pad present at start, and on
      /// macOS a Bluetooth pad is reported a second or more later (GameController's discovery), so a
 diff --git a/crates/open-unleashed/src/main.rs b/crates/open-unleashed/src/main.rs
-index 61e47e8..dd94de6 100644
+index 61e47e8..6046574 100644
 --- a/crates/open-unleashed/src/main.rs
 +++ b/crates/open-unleashed/src/main.rs
-@@ -780,3 +780,90 @@ fn run() -> Result<()> {
+@@ -780,3 +780,99 @@ fn run() -> Result<()> {
  }
  
  
@@ -93,15 +107,24 @@ index 61e47e8..dd94de6 100644
 +mod android_entry {
 +    use std::ffi::{CStr, c_char, c_int, c_void};
 +    use std::os::fd::AsRawFd;
-+    use std::sync::atomic::{AtomicBool, Ordering};
++    use std::sync::atomic::{AtomicU8, Ordering};
 +
-+    /// A race is on screen and not paused: the app shows its touch driving pad (`app/frame.rs` sets it)
-+    pub static RACING: AtomicBool = AtomicBool::new(false);
++    /// What the race screen wants from the touch pad (`app/frame.rs` sets it every frame):
++    /// [`phase::NONE`] no race (menus: taps are the mouse), [`phase::DRIVING`] the driving pad,
++    /// [`phase::CONTINUE`] the finished race's pages / replay (a CONTINUE button = Space),
++    /// [`phase::TAPS`] the pause menu or the replay-save dialog (taps only).
++    pub static PHASE: AtomicU8 = AtomicU8::new(phase::NONE);
++    pub mod phase {
++        pub const NONE: u8 = 0;
++        pub const DRIVING: u8 = 1;
++        pub const CONTINUE: u8 = 2;
++        pub const TAPS: u8 = 3;
++    }
 +
-+    /// `GameActivity.nativeRacing()`, polled by the activity's UI thread
++    /// `GameActivity.nativePhase()`, polled by the activity's UI thread
 +    #[unsafe(no_mangle)]
-+    pub extern "C" fn Java_io_github_sami16kazah_openunleashed_GameActivity_nativeRacing(_env: *mut c_void, _cls: *mut c_void) -> u8 {
-+        RACING.load(Ordering::Relaxed) as u8
++    pub extern "C" fn Java_io_github_sami16kazah_openunleashed_GameActivity_nativePhase(_env: *mut c_void, _cls: *mut c_void) -> i32 {
++        PHASE.load(Ordering::Relaxed) as i32
 +    }
 +
 +    unsafe extern "C" {

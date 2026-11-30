@@ -12,13 +12,17 @@ import android.view.MotionEvent;
 import android.view.View;
 
 /**
- * Touch driving controls, drawn over the race. Each control sends the engine's default keyboard key
+ * Touch driving controls, drawn over the race. The engine says which set it wants (the phase):
+ * {@link #DRIVING} the driving controls, {@link #CONTINUE} one CONTINUE button (Space: the finished
+ * race's pages, its replay, leaving the race), nothing otherwise. Each control sends the engine's default keyboard key
  * (nfs-input's bindings): a finger may slide from one control to the next (left to right, brake to
  * gas) and every finger counts on its own, so steering, gas and the handbrake work together.
  * Touches outside the controls are left to the game.
  */
 public class DrivePad extends View {
     private static final int HOLD = 0, TOGGLE_HIDE = 1;
+    /** the engine's phases (android_entry::phase) */
+    static final int NONE = 0, DRIVING = 1, CONTINUE = 2, TAPS = 3;
 
     private static final class Btn {
         final String label;
@@ -43,7 +47,8 @@ public class DrivePad extends View {
     private final Btn lights = new Btn("LIGHTS", KeyEvent.KEYCODE_L, HOLD);
     private final Btn pause = new Btn("PAUSE", KeyEvent.KEYCODE_P, HOLD);
     private final Btn hide = new Btn("PAD", -1, TOGGLE_HIDE);
-    private final Btn[] all = {left, right, gas, brake, hand, gearUp, gearDown, cam, look, reset, horn, lights, pause, hide};
+    private final Btn cont = new Btn("CONTINUE", KeyEvent.KEYCODE_SPACE, HOLD);
+    private final Btn[] all = {left, right, gas, brake, hand, gearUp, gearDown, cam, look, reset, horn, lights, pause, hide, cont};
 
     private final SparseIntArray owner = new SparseIntArray();   // pointer id -> button index
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -51,7 +56,7 @@ public class DrivePad extends View {
     private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float dp;
     private final SharedPreferences prefs;
-    private boolean racing;
+    private int phase = NONE;
     private boolean hidden;
 
     public DrivePad(Context c) {
@@ -66,13 +71,21 @@ public class DrivePad extends View {
         setVisibility(GONE);
     }
 
-    boolean isRacing() { return racing; }
+    int phase() { return phase; }
 
-    void setRacing(boolean on) {
-        if (on == racing) return;
-        racing = on;
-        if (!on) releaseAll();
-        setVisibility(on ? VISIBLE : GONE);
+    void setPhase(int p) {
+        if (p == phase) return;
+        releaseAll();
+        phase = p;
+        setVisibility(p == DRIVING || p == CONTINUE ? VISIBLE : GONE);
+        invalidate();
+    }
+
+    /** whether a control is live in the current phase */
+    private boolean shown(Btn b) {
+        if (phase == CONTINUE) return b == cont;
+        if (phase != DRIVING || b == cont) return false;
+        return !hidden || b == hide;
     }
 
     @Override
@@ -102,12 +115,14 @@ public class DrivePad extends View {
             b.r.set(x, y, x + bw, y + bh);
             x -= bw + g;
         }
+        // the finished race: one big button where the gas pedal was
+        cont.r.set(w - m - 2 * s - g, bottom - s * 0.8f, w - m, bottom);
     }
 
     @Override
     protected void onDraw(Canvas c) {
         for (Btn b : all) {
-            if (hidden && b != hide) continue;
+            if (!shown(b)) continue;
             boolean on = b.down > 0;
             fill.setColor(on ? Color.argb(150, 255, 210, 80) : Color.argb(70, 20, 20, 20));
             edge.setColor(on ? Color.argb(230, 255, 230, 140) : Color.argb(150, 255, 255, 255));
@@ -123,7 +138,7 @@ public class DrivePad extends View {
 
     private int hit(float x, float y) {
         for (int i = 0; i < all.length; i++) {
-            if (hidden && all[i] != hide) continue;
+            if (!shown(all[i])) continue;
             if (all[i].r.contains(x, y)) return i;
         }
         return -1;

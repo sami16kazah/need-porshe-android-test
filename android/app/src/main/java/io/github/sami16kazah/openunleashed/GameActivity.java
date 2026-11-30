@@ -17,8 +17,8 @@ public class GameActivity extends SDLActivity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private boolean nativeReady;
 
-    /** True while a race runs and is not paused (set by the engine every frame). */
-    private static native boolean nativeRacing();
+    /** What the race screen wants from the pad (set by the engine every frame): see {@link DrivePad}. */
+    private static native int nativePhase();
 
     @Override
     protected String[] getLibraries() {
@@ -38,14 +38,14 @@ public class GameActivity extends SDLActivity {
 
     private final Runnable poll = new Runnable() {
         @Override public void run() {
-            boolean racing = false;
+            int phase;
             try {
-                racing = nativeRacing();
+                phase = nativePhase();
             } catch (UnsatisfiedLinkError e) {
                 // engine built without the hook: keep the pad up
-                racing = true;
+                phase = DrivePad.DRIVING;
             }
-            pad.setRacing(racing);
+            pad.setPhase(phase);
             ui.postDelayed(this, 200);
         }
     };
@@ -56,11 +56,13 @@ public class GameActivity extends SDLActivity {
         super.onDestroy();
     }
 
-    /** Back: the pause menu in a race (P), Escape in the menus. */
+    /** Back: the pause menu while driving (P), Space on the finished race's pages, Escape elsewhere. */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (nativeReady && event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
-            int key = pad != null && pad.isRacing() ? KeyEvent.KEYCODE_P : KeyEvent.KEYCODE_ESCAPE;
+            int phase = pad != null ? pad.phase() : DrivePad.NONE;
+            int key = phase == DrivePad.DRIVING ? KeyEvent.KEYCODE_P
+                    : phase == DrivePad.CONTINUE ? KeyEvent.KEYCODE_SPACE : KeyEvent.KEYCODE_ESCAPE;
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                 onNativeKeyDown(key);
             } else if (event.getAction() == KeyEvent.ACTION_UP) {
